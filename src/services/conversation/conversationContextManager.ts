@@ -12,7 +12,6 @@ import {
 export interface ActivePendingQuestion {
   type:
     | 'crop'
-    | 'crop_recommendation_choice'
     | 'confirm_crop_area'
     | 'district'
     | 'irrigation'

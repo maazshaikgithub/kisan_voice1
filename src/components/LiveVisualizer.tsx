@@ -6,6 +6,7 @@ interface LiveVisualizerProps {
   isSpeaking: boolean;
   speechDetected: boolean;
   isMuted?: boolean;
+  voiceInputAvailable?: boolean;
 }
 
 export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
@@ -13,27 +14,23 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
   isListening,
   isSpeaking,
   speechDetected,
-  isMuted = false
+  isMuted = false,
+  voiceInputAvailable = true
 }) => {
-  // Generate 24 animated visualizer bars
+  // Generate 24 visualizer bars strictly reflecting real audio level (no fake listening wave when input unavailable)
   const bars = Array.from({ length: 24 }).map((_, index) => {
-    // Symmetrical bell-curve distribution multiplier around center
     const distFromCenter = Math.abs(index - 11.5) / 11.5;
     const factor = Math.cos(distFromCenter * (Math.PI / 2.3));
 
-    let heightPercent = 15; // default base height
+    let heightPercent = 10;
 
-    if (isMuted) {
+    if (isMuted || !voiceInputAvailable) {
       heightPercent = 8;
     } else if (isSpeaking) {
-      // Dynamic pulsating wave when assistant speaks
-      const time = Date.now() / 200;
-      const wave = Math.sin(time + index * 0.4) * 0.5 + 0.5;
-      heightPercent = Math.max(15, Math.round(wave * 75 * factor));
-    } else if (isListening) {
-      // Driven directly by real microphone audio level
+      heightPercent = Math.round(35 * factor) + 12;
+    } else if (isListening && audioLevel > 0) {
       const dynamicBoost = audioLevel * 1.2;
-      const jitter = (index % 3 === 0 ? 1.15 : 0.85);
+      const jitter = index % 3 === 0 ? 1.15 : 0.85;
       heightPercent = Math.min(100, Math.max(12, Math.round(dynamicBoost * factor * jitter)));
     }
 
@@ -41,7 +38,7 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
   });
 
   return (
-    <div className="relative flex flex-col items-center justify-center p-6 w-full max-w-md mx-auto">
+    <div className="relative flex flex-col items-center justify-center py-2 px-3 sm:p-5 w-full max-w-md mx-auto">
       {/* Background glowing aura */}
       <div
         className={`absolute inset-0 rounded-full blur-3xl transition-opacity duration-300 pointer-events-none ${
@@ -56,7 +53,7 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
       />
 
       {/* Visualizer bars container */}
-      <div className="relative z-10 flex items-center justify-center gap-1.5 h-28 w-full px-4">
+      <div className="relative z-10 flex items-center justify-center gap-1 sm:gap-1.5 h-12 sm:h-24 w-full px-2 sm:px-4">
         {bars.map((height, i) => (
           <div
             key={i}
@@ -64,7 +61,7 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
               height: `${height}%`,
               transition: isSpeaking ? 'height 0.12s ease-in-out' : 'height 0.08s ease-out'
             }}
-            className={`w-2 rounded-full transition-colors duration-150 ${
+            className={`w-1.5 sm:w-2 rounded-full transition-colors duration-150 ${
               isMuted
                 ? 'bg-stone-300'
                 : isSpeaking
@@ -78,7 +75,7 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
       </div>
 
       {/* Visual audio pulse ring */}
-      <div className="mt-3 flex items-center gap-2">
+      <div className="mt-1.5 sm:mt-3 flex items-center gap-2">
         <span
           className={`h-2.5 w-2.5 rounded-full ${
             isMuted
@@ -95,12 +92,14 @@ export const LiveVisualizer: React.FC<LiveVisualizerProps> = ({
         <span className="text-xs font-semibold tracking-wide uppercase text-stone-600">
           {isMuted
             ? 'Microphone Muted'
+            : !voiceInputAvailable
+            ? 'Voice Input Unavailable — Use Text Input'
             : isSpeaking
-            ? 'Assistant Speaking (Barge-in Active)'
+            ? 'Assistant Speaking (Audio Playing)'
             : speechDetected
-            ? 'Speech Detected — Listening'
+            ? 'Speech Detected — Capturing'
             : isListening
-            ? 'Listening for Farmer Speech'
+            ? 'Ready — Speak Naturally'
             : 'Idle'}
         </span>
       </div>

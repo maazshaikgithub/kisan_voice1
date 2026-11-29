@@ -132,7 +132,50 @@ try {
     assert.ok(badJson.error, 'Malformed JSON returns clean 400 JSON error');
     console.log('✓ PASS: Malformed JSON returns 400 JSON error');
 
-    console.log('\n🎉 ALL PRODUCTION, PORT 3000, AND VERCEL DEPLOYMENT CHECKS PASSED!');
+    // Test AI provider status & honest 503 when key absent
+    const aiStatusRes = await fetch('http://127.0.0.1:3000/api/ai/status');
+    assert.equal(aiStatusRes.status, 200);
+    const aiStatus = await aiStatusRes.json();
+    assert.equal(aiStatus.configured, false);
+    assert.ok(String(aiStatus.statusLabel || '').includes('KEY NOT SET'));
+
+    const chatRes = await fetch('http://127.0.0.1:3000/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'Hello', crop: 'cotton' })
+    });
+    assert.equal(chatRes.status, 503);
+    const chatJson = await chatRes.json();
+    assert.equal(chatJson.reason, 'KEY_NOT_SET');
+    console.log('✓ PASS: /api/ai/status and /api/chat report honest KEY_NOT_SET without hallucinated fallback');
+
+    // Test Multi-User Isolation via X-Farmer-Id header
+    const aliceSave = await fetch('http://127.0.0.1:3000/api/farms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Farmer-Id': 'user-alice-1' },
+      body: JSON.stringify({ id: 'alice-farm-1', farmerName: 'Alice', totalArea: 4, state: 'Telangana', district: 'Nalgonda' })
+    });
+    assert.equal(aliceSave.status, 200);
+
+    const bobFarmsRes = await fetch('http://127.0.0.1:3000/api/farms', {
+      headers: { 'X-Farmer-Id': 'user-bob-2' }
+    });
+    const bobFarms = await bobFarmsRes.json();
+    assert.equal(Array.isArray(bobFarms) && bobFarms.length === 0, true, 'User Bob sees zero farms created by User Alice');
+
+    const aliceFarmsRes = await fetch('http://127.0.0.1:3000/api/farms', {
+      headers: { 'X-Farmer-Id': 'user-alice-1' }
+    });
+    const aliceFarms = await aliceFarmsRes.json();
+    assert.equal(aliceFarms.length === 1 && aliceFarms[0].id === 'alice-farm-1', true, 'User Alice reads her isolated farm');
+
+    const invalidFarmerRes = await fetch('http://127.0.0.1:3000/api/farms', {
+      headers: { 'X-Farmer-Id': '../bad-id!' }
+    });
+    assert.equal(invalidFarmerRes.status, 400, 'Invalid X-Farmer-Id rejected cleanly with HTTP 400');
+    console.log('✓ PASS: Multi-user X-Farmer-Id backend data isolation and validation verified');
+
+    console.log('\n🎉 ALL PRODUCTION, PORT 3000, MULTI-USER, AI, AND VERCEL DEPLOYMENT CHECKS PASSED!');
   } finally {
     prodProc.kill();
   }

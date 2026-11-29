@@ -14,6 +14,7 @@ export type TtsEngineStatus =
 export class SpeechSynthesisService {
   private synth: SpeechSynthesis | null = null;
   private currentAudioElement: HTMLAudioElement | null = null;
+  private sharedAudioElement: HTMLAudioElement | null = null;
   private audioContext: AudioContext | null = null;
   private isSpeakingActive: boolean = false;
   private isSpeechPaused: boolean = false;
@@ -23,6 +24,7 @@ export class SpeechSynthesisService {
   private activeUtterance: SpeechSynthesisUtterance | null = null;
   private activeFetchController: AbortController | null = null;
   private activeObjectUrl: string | null = null;
+  private utteranceWatchdogId: ReturnType<typeof setTimeout> | null = null;
   private isAudioUnlocked: boolean = false;
 
   // Circuit breaker for /api/tts so failed endpoint is not called repeatedly
@@ -67,24 +69,41 @@ export class SpeechSynthesisService {
 
     console.log('[Kisan Voice Audio] Unlocking browser audio via user interaction...');
     try {
-      // 1. Unlock Web Audio API AudioContext
+      // Trigger both Web Audio API and persistent HTMLAudioElement synchronously within user gesture
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      let resumePromise: Promise<void> | null = null;
       if (AudioCtx) {
         if (!this.audioContext || this.audioContext.state === 'closed') {
           this.audioContext = new AudioCtx();
         }
         if (this.audioContext.state === 'suspended') {
-          await this.audioContext.resume();
+          resumePromise = this.audioContext.resume();
         }
-        console.log(`[Kisan Voice Audio] AudioContext state: ${this.audioContext.state}`);
       }
 
-      // 2. Unlock HTML5 AudioElement
-      const dummyAudio = new Audio();
-      dummyAudio.volume = 0.01;
-      dummyAudio.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
-      await dummyAudio.play().catch(() => {});
-      dummyAudio.pause();
+      let audioUnlockPromise: Promise<void> | null = null;
+      if (typeof Audio !== 'undefined') {
+        if (!this.sharedAudioElement) {
+          this.sharedAudioElement = new Audio();
+          this.sharedAudioElement.setAttribute('playsinline', 'true');
+          this.sharedAudioElement.preload = 'auto';
+        }
+        if (!this.isSpeakingActive) {
+          this.sharedAudioElement.volume = 0.01;
+          this.sharedAudioElement.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+          audioUnlockPromise = this.sharedAudioElement.play().then(() => {
+            if (!this.isSpeakingActive && this.sharedAudioElement) {
+              this.sharedAudioElement.pause();
+              this.sharedAudioElement.volume = 1;
+            }
+          }).catch(() => {
+            if (this.sharedAudioElement) this.sharedAudioElement.volume = 1;
+          });
+        }
+      }
+
+      if (resumePromise) await resumePromise.catch(() => {});
+      if (audioUnlockPromise) await audioUnlockPromise;
 
       this.isAudioUnlocked = true;
       console.log('[Kisan Voice Audio] Audio output successfully unlocked for playback.');
@@ -287,8 +306,8 @@ export class SpeechSynthesisService {
 
     const matchingVoices = this.getAvailableVoicesForLanguage(this.currentLanguage);
 
-    // PRIORITY 1 (Zero-Key Default for English & Offline): Genuine Browser SpeechSynthesis voice
-    if ((this.currentLanguage === 'en' && (matchingVoices.length > 0 || this.synth)) || (!isOnline && matchingVoices.length > 0)) {
+    // PRIORITY 1 (Zero-Key Default when matching OS voice exists): Genuine Browser SpeechSynthesis voice
+    if ((this.currentLanguage === 'en' && matchingVoices.length > 0) || (!isOnline && (matchingVoices.length > 0 || (this.currentLanguage === 'en' && this.synth)))) {
       const browserSuccess = this.tryPlayBrowserSpeechSynthesis(segmentText, this.currentLanguage, rate, pitch, isOnline);
       if (browserSuccess) {
         return;
@@ -308,8 +327,8 @@ export class SpeechSynthesisService {
 
     if (!this.isSpeakingActive) return;
 
-    // PRIORITY 3: Browser Native SpeechSynthesis voice for regional languages when online TTS unavailable
-    if (matchingVoices.length > 0) {
+    // PRIORITY 3: Browser Native SpeechSynthesis voice fallback (including English when getVoices() was still loading)
+    if (matchingVoices.length > 0 || (this.currentLanguage === 'en' && this.synth)) {
       const browserSuccess = this.tryPlayBrowserSpeechSynthesis(segmentText, this.currentLanguage, rate, pitch, isOnline);
       if (browserSuccess) {
         return;
@@ -416,25 +435,27 @@ export class SpeechSynthesisService {
       return false;
     }
 
-    // Step 2: Play fetched audio buffer through HTML5 Audio with event-driven completion
+    // Step 2: Play fetched audio buffer through persistent unlocked HTML5 Audio element (critical for iOS/Android autoplay)
     return new Promise((resolve) => {
-      const audio = new Audio();
+      const audio = this.sharedAudioElement || new Audio();
+      audio.setAttribute('playsinline', 'true');
       audio.preload = 'auto';
+      audio.volume = 1;
       audio.src = audioSrc;
       this.currentAudioElement = audio;
 
       let settled = false;
-      const playTimeout = window.setTimeout(() => {
+      const playTimeout = setTimeout(() => {
         if (!settled) {
           settled = true;
           cleanup();
           this.recordOnlineFailure('Audio playback timed out');
           resolve(false);
         }
-      }, 6000);
+      }, 6500);
 
       const cleanup = () => {
-        window.clearTimeout(playTimeout);
+        clearTimeout(playTimeout);
         audio.onplay = null;
         audio.onended = null;
         audio.onerror = null;
@@ -448,7 +469,7 @@ export class SpeechSynthesisService {
       };
 
       audio.onplay = () => {
-        window.clearTimeout(playTimeout);
+        clearTimeout(playTimeout);
         this.onlineConsecutiveFailures = 0;
         this.setStatus('Speaking');
         console.log('[Kisan Voice TTS] Online audio playback started.');
@@ -500,6 +521,13 @@ export class SpeechSynthesisService {
     }
   }
 
+  private clearUtteranceTimers(): void {
+    if (this.utteranceWatchdogId !== null) {
+      clearTimeout(this.utteranceWatchdogId);
+      this.utteranceWatchdogId = null;
+    }
+  }
+
   /**
    * Try playing through browser SpeechSynthesis
    */
@@ -509,6 +537,7 @@ export class SpeechSynthesisService {
     }
 
     try {
+      this.clearUtteranceTimers();
       const utterance = new SpeechSynthesisUtterance(text);
       const langInfo = getLanguageInfo(language);
       utterance.lang = langInfo.speechCode;
@@ -523,8 +552,35 @@ export class SpeechSynthesisService {
       }
 
       this.activeUtterance = utterance;
+      let finished = false;
+
+      const startDeadlineMs = 3500;
+      const maxDurationMs = Math.max(12000, text.length * 160);
+      this.utteranceWatchdogId = setTimeout(() => {
+        if (finished || !this.isSpeakingActive) return;
+        finished = true;
+        this.clearUtteranceTimers();
+        this.activeUtterance = null;
+        console.warn('[Kisan Voice TTS] Browser SpeechSynthesis start watchdog timeout — advancing cleanly.');
+        try { this.synth?.cancel(); } catch {}
+        this.currentSegmentIndex++;
+        this.playNextSegment(rate, pitch, isOnline);
+      }, startDeadlineMs);
 
       utterance.onstart = () => {
+        if (finished || !this.isSpeakingActive) return;
+        this.clearUtteranceTimers();
+        this.utteranceWatchdogId = setTimeout(() => {
+          if (finished || !this.isSpeakingActive) return;
+          finished = true;
+          this.clearUtteranceTimers();
+          this.activeUtterance = null;
+          console.warn('[Kisan Voice TTS] Browser SpeechSynthesis max duration reached — advancing cleanly.');
+          try { this.synth?.cancel(); } catch {}
+          this.currentSegmentIndex++;
+          this.playNextSegment(rate, pitch, isOnline);
+        }, maxDurationMs);
+
         this.setStatus('Speaking');
         console.log('[Kisan Voice TTS] Browser SpeechSynthesis started.');
         if (this.currentSegmentIndex === 0 && this.onStartCallback) {
@@ -533,6 +589,9 @@ export class SpeechSynthesisService {
       };
 
       utterance.onend = () => {
+        if (finished) return;
+        finished = true;
+        this.clearUtteranceTimers();
         this.activeUtterance = null;
         console.log('[Kisan Voice TTS] Browser SpeechSynthesis finished segment.');
         this.currentSegmentIndex++;
@@ -540,6 +599,9 @@ export class SpeechSynthesisService {
       };
 
       utterance.onerror = (event) => {
+        if (finished) return;
+        finished = true;
+        this.clearUtteranceTimers();
         this.activeUtterance = null;
         if (event.error === 'canceled' || event.error === 'interrupted') {
           console.log('[Kisan Voice TTS] Utterance was interrupted or canceled.');
@@ -554,6 +616,7 @@ export class SpeechSynthesisService {
       this.synth.speak(utterance);
       return true;
     } catch (err) {
+      this.clearUtteranceTimers();
       console.error('[Kisan Voice TTS] SpeechSynthesis exception:', err);
       return false;
     }
@@ -569,6 +632,7 @@ export class SpeechSynthesisService {
     this.isSpeechPaused = false;
     this.queuedSegments = [];
     this.currentSegmentIndex = 0;
+    this.clearUtteranceTimers();
 
     // 0. Abort any in-flight /api/tts HTTP request
     if (this.activeFetchController) {
@@ -585,12 +649,15 @@ export class SpeechSynthesisService {
       this.activeObjectUrl = null;
     }
 
-    // 1. Stop HTML5 Audio
+    // 1. Stop HTML5 Audio without firing spurious onerror on shared element
     if (this.currentAudioElement) {
       try {
+        this.currentAudioElement.onplay = null;
+        this.currentAudioElement.onended = null;
+        this.currentAudioElement.onerror = null;
         this.currentAudioElement.pause();
         this.currentAudioElement.currentTime = 0;
-        this.currentAudioElement.src = '';
+        this.currentAudioElement.removeAttribute('src');
       } catch (e) {}
       this.currentAudioElement = null;
     }

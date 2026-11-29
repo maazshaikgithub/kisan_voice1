@@ -619,105 +619,64 @@ export const AGRICULTURAL_KNOWLEDGE: AgriculturalRecord[] = [
   }
 ];
 
-const CROP_ONLY_KEYWORDS = new Set([
-  'cotton', 'pratti', 'kapas',
-  'paddy', 'rice', 'vari', 'dhan',
-  'chilli', 'chili', 'mirapa', 'mirchi', 'mirch',
-  'wheat', 'gehu', 'godhuma',
-  'tomato', 'tamata',
-  'maize', 'corn', 'makka'
-]);
-
-const DIAGNOSTIC_STOP_WORDS = new Set([
-  'have', 'with', 'from', 'this', 'that', 'they', 'them', 'some', 'more',
-  'many', 'much', 'will', 'should', 'could', 'would', 'what', 'which',
-  'where', 'when', 'land', 'acre', 'acres', 'farm', 'field', 'crop',
-  'crops', 'plant', 'planted', 'planting', 'grow', 'growing', 'kind',
-  'type', 'sort', 'about', 'your', 'mine', 'here', 'there', 'please',
-  'tell', 'give', 'help', 'need', 'want', 'recommend', 'suggest',
-  'suitable', 'best', 'good', 'into', 'onto', 'inventory', 'added',
-  'know', 'used', 'bought', 'purchased', 'sold', 'spent', 'money'
-]);
-
-function matchesWholeEnglishWord(text: string, word: string): boolean {
-  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`\\b${escaped}\\b`, 'i').test(text);
-}
-
 export function searchKnowledgeBase(
   query: string,
   language: string,
   context?: { crop?: string | null; state?: string }
 ): { record: AgriculturalRecord; score: number }[] {
   const cleanQuery = query.toLowerCase();
-  const queryWords = cleanQuery
-    .split(/[^a-zA-Z0-9\u0C00-\u0C7F\u0900-\u097F]+/)
-    .filter(Boolean);
-
-  // Scoring matches: separate actual symptom/problem signals from crop/region context
-  // so non-diagnostic questions (e.g. "Which crop can I plant?") never trigger a disease diagnosis.
+  
+  // Scoring matches
   const results = AGRICULTURAL_KNOWLEDGE.map((record) => {
-    let diagnosticScore = 0;
-    let cropKeywordScore = 0;
+    let contentScore = 0;
 
     // Check keywords
     record.keywords.forEach((kw) => {
-      const kwLower = kw.toLowerCase();
-      const matched = /^[a-z0-9\s]+$/i.test(kwLower)
-        ? matchesWholeEnglishWord(cleanQuery, kwLower)
-        : cleanQuery.includes(kwLower);
-      if (matched) {
-        if (CROP_ONLY_KEYWORDS.has(kwLower)) {
-          cropKeywordScore += 10;
-        } else {
-          diagnosticScore += 20;
-        }
+      if (cleanQuery.includes(kw.toLowerCase())) {
+        contentScore += 20;
       }
     });
 
     // Check problem names in all languages
-    if (record.problemName.en.toLowerCase().includes(cleanQuery) && cleanQuery.length > 3) diagnosticScore += 30;
-    if (cleanQuery.length > 2 && record.problemName.te.includes(cleanQuery)) diagnosticScore += 35;
-    if (cleanQuery.length > 2 && record.problemName.hi.includes(cleanQuery)) diagnosticScore += 35;
+    if (record.problemName.en.toLowerCase().includes(cleanQuery)) contentScore += 30;
+    if (record.problemName.te.includes(cleanQuery)) contentScore += 35;
+    if (record.problemName.hi.includes(cleanQuery)) contentScore += 35;
 
-    // Check symptoms (ignore stop words & require whole-word match for English tokens)
+    // Check symptoms
     record.symptoms.en.forEach((s) => {
-      if (
-        queryWords.some(
-          (word) =>
-            word.length > 3 &&
-            !DIAGNOSTIC_STOP_WORDS.has(word) &&
-            !CROP_ONLY_KEYWORDS.has(word) &&
-            matchesWholeEnglishWord(s, word)
-        )
-      ) {
-        diagnosticScore += 10;
+      if (cleanQuery.split(' ').some((word) => word.length > 3 && s.toLowerCase().includes(word))) {
+        contentScore += 10;
       }
     });
     record.symptoms.te.forEach((s) => {
-      if (queryWords.some((word) => word.length > 2 && !CROP_ONLY_KEYWORDS.has(word) && s.includes(word))) {
-        diagnosticScore += 15;
+      if (cleanQuery.split(' ').some((word) => word.length > 2 && s.includes(word))) {
+        contentScore += 15;
       }
     });
     record.symptoms.hi.forEach((s) => {
-      if (queryWords.some((word) => word.length > 2 && !CROP_ONLY_KEYWORDS.has(word) && s.includes(word))) {
-        diagnosticScore += 15;
+      if (cleanQuery.split(' ').some((word) => word.length > 2 && s.includes(word))) {
+        contentScore += 15;
       }
     });
 
-    // Only apply crop/region boosts when the utterance actually carries a diagnostic signal
-    let totalScore = 0;
-    if (diagnosticScore > 0) {
-      totalScore = diagnosticScore + cropKeywordScore;
-      if (context?.crop && record.crop.toLowerCase().includes(context.crop.toLowerCase())) {
-        totalScore += 40;
-      }
-      if (context?.state && record.state.toLowerCase().includes(context.state.toLowerCase())) {
-        totalScore += 10;
-      }
+    // Only apply active crop & state context boosts if the query actually matched agricultural text/symptoms
+    if (contentScore === 0) {
+      return { record, score: 0 };
     }
 
-    return { record, score: totalScore };
+    let score = contentScore;
+
+    // Direct crop match
+    if (context?.crop && record.crop.toLowerCase().includes(context.crop.toLowerCase())) {
+      score += 50;
+    }
+
+    // Regional match boost
+    if (context?.state && record.state.toLowerCase().includes(context.state.toLowerCase())) {
+      score += 10;
+    }
+
+    return { record, score };
   });
 
   return results

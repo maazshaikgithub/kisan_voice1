@@ -23,6 +23,7 @@ import { INITIAL_KNOWLEDGE_PACKS } from '../../data/knowledgePacks';
 import { AGRICULTURAL_KNOWLEDGE } from '../../data/agriculturalKnowledge';
 import { offlineDatabase, generateUUID } from './offlineDatabase';
 import { inventoryService } from '../farm/inventoryService';
+import { farmerSessionService } from '../session/farmerSessionService';
 
 export class IndexedDbService {
   private listeners: (() => void)[] = [];
@@ -888,7 +889,10 @@ export class IndexedDbService {
 
       const res = await fetch('/api/sync', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...farmerSessionService.getHeaders()
+        },
         body: JSON.stringify({ farms, fields, crop_plans, purchases, activities, inventory, harvests, sales })
       });
       return res.ok;

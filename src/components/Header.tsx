@@ -148,7 +148,7 @@ export const Header: React.FC<HeaderProps> = ({
                 Offline-First
               </span>
             </div>
-            <p className="text-[10px] sm:text-[11px] text-emerald-800/80 font-medium truncate">
+            <p className="hidden sm:block text-[11px] text-emerald-800/80 font-medium truncate">
               {currentLanguage === 'te'
                 ? 'మీ పొలం. మీ గొంతు. మీ వ్యవసాయ భాగస్వామి.'
                 : currentLanguage === 'hi'
@@ -163,11 +163,11 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Location Badge */}
           <button
             onClick={onOpenLocationModal}
-            className="hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100/80 border border-emerald-200 text-emerald-900 text-xs font-medium transition"
+            className="flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100/80 border border-emerald-200 text-emerald-900 text-xs font-medium transition"
             title="Change State & District"
           >
-            <MapPin className="w-3.5 h-3.5 text-emerald-700" />
-            <span className="truncate max-w-[90px]">{selectedDistrict}</span>
+            <MapPin className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+            <span className="hidden md:inline truncate max-w-[90px]">{selectedDistrict}</span>
           </button>
 
           {/* Language Switcher Badge */}
@@ -177,7 +177,8 @@ export const Header: React.FC<HeaderProps> = ({
             title="Select Language"
           >
             <Globe className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            <span className="text-xs">{langInfo.nativeName}</span>
+            <span className="sm:hidden text-[11px] font-bold uppercase">{langInfo.code}</span>
+            <span className="hidden sm:inline text-xs">{langInfo.nativeName}</span>
           </button>
 
           {/* Sync Status Pill */}
@@ -199,7 +200,7 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Offline Packs Button */}
           <button
             onClick={onOpenPacksModal}
-            className="p-1.5 rounded-lg text-emerald-800 hover:bg-emerald-100/60 border border-transparent hover:border-emerald-200 transition"
+            className="hidden sm:flex p-1.5 rounded-lg text-emerald-800 hover:bg-emerald-100/60 border border-transparent hover:border-emerald-200 transition"
             title="Manage Downloaded Offline Knowledge Packs"
           >
             <Database className="w-4 h-4" />
@@ -212,7 +213,10 @@ export const Header: React.FC<HeaderProps> = ({
             title={`Status: ${connectivity.statusLabel}. Tap to simulate offline/online transition.`}
           >
             {badge.icon}
-            <span>{badge.text}</span>
+            <span className="sm:hidden">
+              {connectivity.isChecking ? '...' : connectivity.isOnline ? 'Online' : 'Offline'}
+            </span>
+            <span className="hidden sm:inline">{badge.text}</span>
           </button>
 
           {/* Farm Dashboard Button */}

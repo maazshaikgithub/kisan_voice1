@@ -50,6 +50,8 @@ export class SpeechRecognitionService {
   private accumulatedFinalTranscript: string = '';
   private currentInterimTranscript: string = '';
   private isRestarting: boolean = false;
+  private pendingResumeAfterEnd: boolean = false;
+  private lastFinalChunkNormalized: string = '';
 
   // Strict Conversation State Machine Alignment
   private currentState: MasterConversationState = 'IDLE';
@@ -161,10 +163,39 @@ export class SpeechRecognitionService {
     return false;
   }
 
+  private isIOSDevice(): boolean {
+    return typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent);
+  }
+
+  /**
+   * Deduplicate Android Chrome cumulative/repeated final chunks before accumulating.
+   */
+  private appendDeduplicatedFinal(existing: string, incoming: string): string {
+    const cleanIncoming = incoming.trim();
+    if (!cleanIncoming) return existing;
+    const normIncoming = cleanIncoming.toLowerCase();
+    const cleanExisting = existing.trim();
+    if (!cleanExisting) {
+      this.lastFinalChunkNormalized = normIncoming;
+      return cleanIncoming;
+    }
+    const normExisting = cleanExisting.toLowerCase();
+    if (normIncoming === this.lastFinalChunkNormalized || normExisting.endsWith(normIncoming)) {
+      return cleanExisting;
+    }
+    if (normIncoming.startsWith(normExisting)) {
+      this.lastFinalChunkNormalized = normIncoming;
+      return cleanIncoming;
+    }
+    this.lastFinalChunkNormalized = normIncoming;
+    return `${cleanExisting} ${cleanIncoming}`;
+  }
+
   private setupRecognition(): void {
     if (!this.recognition) return;
 
-    this.recognition.continuous = true;
+    // iOS Safari WebKit struggles with continuous=true; single-utterance mode + auto-restart on onend is reliable.
+    this.recognition.continuous = !this.isIOSDevice();
     this.recognition.interimResults = true;
     this.recognition.maxAlternatives = 1;
 
@@ -218,7 +249,10 @@ export class SpeechRecognitionService {
         const alt = event.results[i][0];
         const transcriptPart = alt.transcript;
         if (event.results[i].isFinal) {
-          this.accumulatedFinalTranscript += ' ' + transcriptPart;
+          this.accumulatedFinalTranscript = this.appendDeduplicatedFinal(
+            this.accumulatedFinalTranscript,
+            transcriptPart
+          );
           if (typeof alt.confidence === 'number' && alt.confidence > 0) {
             this.confidenceScores.push(alt.confidence);
           }
@@ -247,10 +281,16 @@ export class SpeechRecognitionService {
 
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
         this.isSessionActive = false;
+        this.isPaused = true;
+        this.isRunning = false;
+        this.isRestarting = false;
+        this.pendingResumeAfterEnd = false;
         if (this.onError) {
           this.onError('Microphone permission was denied. Please allow microphone access.', true);
         }
       } else if (event.error === 'audio-capture') {
+        this.isRunning = false;
+        this.isRestarting = false;
         if (this.onError) {
           this.onError('Microphone audio capture issue detected. Check your microphone or use text input.', false);
         }
@@ -264,6 +304,8 @@ export class SpeechRecognitionService {
         console.log('[SpeechRecognition] Recognition aborted as expected for half-duplex turn-taking.');
       } else if (event.error === 'network') {
         this.isPaused = true;
+        this.isRunning = false;
+        this.isRestarting = false;
         if (this.onError) {
           this.onError('Browser speech recognition requires internet connectivity. Offline local commands & chat are available via the text input box.', false);
         }
@@ -274,16 +316,29 @@ export class SpeechRecognitionService {
       this.isRunning = false;
       console.log(`[SpeechRecognition] onend fired (Session #${this.currentSessionId}, isSessionActive: ${this.isSessionActive}, isPaused: ${this.isPaused}, state: ${this.currentState})`);
 
-      // STRICT GUARD: Do NOT auto-restart if paused, if session is inactive, or if NOT in listening state!
       const canListen = this.isListeningState(this.currentState);
-      if (!this.isSessionActive || this.isPaused || !canListen) {
+      // On mobile browsers (Android Chrome / iOS Safari), recognition often ends right after speech before silenceTimer fires.
+      if (
+        this.isSessionActive &&
+        !this.isPaused &&
+        canListen &&
+        (this.accumulatedFinalTranscript + ' ' + this.currentInterimTranscript).trim().length > 0
+      ) {
+        this.finalizeTurn();
+      }
+
+      // STRICT GUARD: Do NOT auto-restart if paused, if session is inactive, or if NOT in listening state!
+      const stillCanListenAfterFlush = this.isListeningState(this.currentState);
+      if (!this.isSessionActive || this.isPaused || !stillCanListenAfterFlush) {
+        this.pendingResumeAfterEnd = false;
         console.log(`[SpeechRecognition] onend: Skipped restart because state is [${this.currentState}], isPaused: ${this.isPaused}.`);
         if (this.onStateChange) this.onStateChange('idle');
         return;
       }
 
-      // Only restart if continuously listening in active session
-      if (!this.isRestarting) {
+      // Honor queued resume after prior abort() or restart cleanly for continuous mobile/desktop turns
+      if (this.pendingResumeAfterEnd || !this.isRestarting) {
+        this.pendingResumeAfterEnd = false;
         this.isRestarting = true;
         setTimeout(() => {
           const stillCanListen = this.isListeningState(this.currentState);
@@ -298,20 +353,17 @@ export class SpeechRecognitionService {
   }
 
   private resetSilenceTimer(durationMs: number = 2500): void {
-    if (this.silenceTimer !== null) {
-      window.clearTimeout(this.silenceTimer);
-      this.silenceTimer = null;
-    }
+    this.clearSilenceTimer();
 
     // When speaker pauses after speech, conclude current conversational turn
-    this.silenceTimer = window.setTimeout(() => {
+    this.silenceTimer = setTimeout(() => {
       this.finalizeTurn();
-    }, durationMs);
+    }, durationMs) as unknown as number;
   }
 
   private clearSilenceTimer(): void {
     if (this.silenceTimer !== null) {
-      window.clearTimeout(this.silenceTimer);
+      clearTimeout(this.silenceTimer);
       this.silenceTimer = null;
     }
   }
@@ -327,6 +379,7 @@ export class SpeechRecognitionService {
 
     this.accumulatedFinalTranscript = '';
     this.currentInterimTranscript = '';
+    this.lastFinalChunkNormalized = '';
     this.confidenceScores = [];
 
     if (this.onTranscriptUpdate) {
@@ -389,26 +442,25 @@ export class SpeechRecognitionService {
 
     this.accumulatedFinalTranscript = '';
     this.currentInterimTranscript = '';
+    this.lastFinalChunkNormalized = '';
     this.confidenceScores = [];
     this.isSessionActive = true;
     this.isPaused = false;
+    this.isRestarting = false;
+    this.pendingResumeAfterEnd = false;
     this.currentState = 'LISTENING';
     this.currentSessionId++;
 
     if (!this.recognition) {
-      callbacks.onError('Web Speech API is not natively supported in this browser. Please use Chrome/Edge or manual input.', false);
+      callbacks.onError('Web Speech API is not natively supported in this browser. Please use Safari (iOS), Chrome (Android/Desktop), or text input.', false);
       return;
     }
 
     const langInfo = getLanguageInfo(language);
     this.recognition.lang = langInfo.speechCode;
 
-    try {
-      this.recognition.start();
-      console.log(`[SpeechRecognition] Started fresh listening session #${this.currentSessionId} in ${langInfo.speechCode}`);
-    } catch (err) {
-      console.warn('[SpeechRecognition] Start notice:', err);
-    }
+    this.safeStartRecognition(1);
+    console.log(`[SpeechRecognition] Started fresh listening session #${this.currentSessionId} in ${langInfo.speechCode}`);
   }
 
   public setLanguage(language: LanguageCode): void {
@@ -426,21 +478,25 @@ export class SpeechRecognitionService {
   public pauseRecognition(reason: string = 'half_duplex_pause'): void {
     console.log(`[SpeechRecognition] Pausing recognition (Session #${this.currentSessionId}, Reason: ${reason})`);
     this.isPaused = true;
-    this.isRunning = false;
     this.isRestarting = false;
+    this.pendingResumeAfterEnd = false;
     this.clearSilenceTimer();
     this.accumulatedFinalTranscript = '';
     this.currentInterimTranscript = '';
+    this.lastFinalChunkNormalized = '';
 
     if (this.recognition) {
       try {
         // abort() discards all pending un-transcribed audio in the Web Speech buffer immediately
         this.recognition.abort();
       } catch (e) {
+        this.isRunning = false;
         try {
           this.recognition.stop();
         } catch (err) {}
       }
+    } else {
+      this.isRunning = false;
     }
   }
 
@@ -450,17 +506,25 @@ export class SpeechRecognitionService {
       return;
     }
 
+    if (this.isRunning) {
+      this.pendingResumeAfterEnd = true;
+      this.isRestarting = false;
+      return;
+    }
+
     try {
       this.recognition.start();
       this.isRunning = true;
       this.isRestarting = false;
+      this.pendingResumeAfterEnd = false;
       console.log(`[SpeechRecognition] Recognition session #${this.currentSessionId} started (attempt ${attempt}).`);
     } catch (e: any) {
-      const errStr = e?.message || String(e);
+      const errStr = (e?.message || String(e)).toLowerCase();
       console.log(`[SpeechRecognition] start attempt ${attempt} notice:`, errStr);
       if (errStr.includes('already started')) {
         this.isRunning = true;
         this.isRestarting = false;
+        this.pendingResumeAfterEnd = false;
         return;
       }
       if (attempt < 4) {
@@ -470,7 +534,7 @@ export class SpeechRecognitionService {
           } else {
             this.isRestarting = false;
           }
-        }, 150 * attempt);
+        }, 160 * attempt);
       } else {
         this.isRestarting = false;
       }
@@ -494,7 +558,20 @@ export class SpeechRecognitionService {
     this.currentSessionId++; // Invalidate any previous stale callbacks
     this.accumulatedFinalTranscript = '';
     this.currentInterimTranscript = '';
+    this.lastFinalChunkNormalized = '';
     this.confidenceScores = [];
+
+    if (this.isRunning) {
+      this.pendingResumeAfterEnd = true;
+      setTimeout(() => {
+        if (this.pendingResumeAfterEnd && this.isSessionActive && !this.isPaused && this.isListeningState(this.currentState)) {
+          this.pendingResumeAfterEnd = false;
+          this.isRunning = false;
+          this.safeStartRecognition(1);
+        }
+      }, 320);
+      return;
+    }
 
     this.safeStartRecognition(1);
   }
@@ -503,7 +580,9 @@ export class SpeechRecognitionService {
     console.log(`[SpeechRecognition] Stopping session #${this.currentSessionId}`);
     this.isSessionActive = false;
     this.isPaused = true;
+    this.isRunning = false;
     this.isRestarting = false;
+    this.pendingResumeAfterEnd = false;
     this.currentState = 'IDLE';
     this.currentSessionId++;
 
@@ -521,6 +600,7 @@ export class SpeechRecognitionService {
 
     this.accumulatedFinalTranscript = '';
     this.currentInterimTranscript = '';
+    this.lastFinalChunkNormalized = '';
   }
 
   public getSessionActive(): boolean {

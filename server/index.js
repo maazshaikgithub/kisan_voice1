@@ -48,30 +48,7 @@ function ensureDataDir() {
 
 ensureDataDir();
 
-function loadFarmData() {
-  try {
-    if (fs.existsSync(DATA_FILE)) {
-      const raw = fs.readFileSync(DATA_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      return {
-        farmer_profiles: parsed.farmer_profiles || [],
-        farms: parsed.farms || [],
-        fields: parsed.fields || [],
-        crop_plans: parsed.crop_plans || [],
-        purchases: parsed.purchases || [],
-        activities: parsed.activities || [],
-        inventory: parsed.inventory || [],
-        transactions: parsed.transactions || [],
-        expenses: parsed.expenses || [],
-        harvests: parsed.harvests || [],
-        sales: parsed.sales || [],
-        crop_observations: parsed.crop_observations || [],
-        processed_keys: parsed.processed_keys || []
-      };
-    }
-  } catch (e) {
-    console.error('[Server DB] Error reading farmData.json:', e.message);
-  }
+function createEmptyScope() {
   return {
     farmer_profiles: [],
     farms: [],
@@ -89,15 +66,93 @@ function loadFarmData() {
   };
 }
 
-function saveFarmData(data) {
+function normalizeScope(parsed) {
+  return {
+    farmer_profiles: Array.isArray(parsed?.farmer_profiles) ? parsed.farmer_profiles : [],
+    farms: Array.isArray(parsed?.farms) ? parsed.farms : [],
+    fields: Array.isArray(parsed?.fields) ? parsed.fields : [],
+    crop_plans: Array.isArray(parsed?.crop_plans) ? parsed.crop_plans : [],
+    purchases: Array.isArray(parsed?.purchases) ? parsed.purchases : [],
+    activities: Array.isArray(parsed?.activities) ? parsed.activities : [],
+    inventory: Array.isArray(parsed?.inventory) ? parsed.inventory : [],
+    transactions: Array.isArray(parsed?.transactions) ? parsed.transactions : [],
+    expenses: Array.isArray(parsed?.expenses) ? parsed.expenses : [],
+    harvests: Array.isArray(parsed?.harvests) ? parsed.harvests : [],
+    sales: Array.isArray(parsed?.sales) ? parsed.sales : [],
+    crop_observations: Array.isArray(parsed?.crop_observations) ? parsed.crop_observations : [],
+    processed_keys: Array.isArray(parsed?.processed_keys) ? parsed.processed_keys : []
+  };
+}
+
+function resolveFarmerId(req) {
+  const raw = (req.get('x-farmer-id') || req.query?.farmerId || req.body?.farmerId || '').toString().trim();
+  if (!raw) return { ok: true, farmerId: 'default-farmer' };
+  if (!/^[a-zA-Z0-9_-]{3,64}$/.test(raw)) {
+    return { ok: false, error: 'Invalid X-Farmer-Id format (use 3-64 alphanumeric, dash, or underscore chars)' };
+  }
+  return { ok: true, farmerId: raw };
+}
+
+function loadRawRoot() {
+  try {
+    if (fs.existsSync(DATA_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf-8'));
+      return {
+        ...normalizeScope(parsed),
+        tenants: parsed?.tenants && typeof parsed.tenants === 'object' ? parsed.tenants : {}
+      };
+    }
+  } catch (e) {
+    console.error('[Server DB] Error reading farmData.json:', e.message);
+  }
+  return { ...createEmptyScope(), tenants: {} };
+}
+
+function loadFarmData(farmerId = 'default-farmer') {
+  const root = loadRawRoot();
+  if (!farmerId || farmerId === 'default-farmer') {
+    return normalizeScope(root);
+  }
+  return normalizeScope(root.tenants[farmerId]);
+}
+
+function saveFarmData(scopeData, farmerId = 'default-farmer') {
   try {
     ensureDataDir();
-    fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2), 'utf-8');
+    const root = loadRawRoot();
+    if (!farmerId || farmerId === 'default-farmer') {
+      const updated = { ...normalizeScope(scopeData), tenants: root.tenants || {} };
+      fs.writeFileSync(DATA_FILE, JSON.stringify(updated, null, 2), 'utf-8');
+    } else {
+      root.tenants = root.tenants || {};
+      root.tenants[farmerId] = normalizeScope(scopeData);
+      fs.writeFileSync(DATA_FILE, JSON.stringify(root, null, 2), 'utf-8');
+    }
     return true;
   } catch (e) {
     console.error('[Server DB] Error saving farmData.json:', e.message);
     return false;
   }
+}
+
+// Validate X-Farmer-Id header early across all /api routes
+app.use('/api', (req, res, next) => {
+  const resolved = resolveFarmerId(req);
+  if (!resolved.ok) {
+    return res.status(400).json({ error: resolved.error });
+  }
+  req.farmerId = resolved.farmerId;
+  return next();
+});
+
+function getAiProviderConfig() {
+  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
+  const genericKey = (process.env.AI_PROVIDER_API_KEY || '').trim();
+  if (geminiKey) return { provider: 'gemini', apiKey: geminiKey };
+  if (openaiKey) return { provider: 'openai', apiKey: openaiKey };
+  if (genericKey) return { provider: 'openai', apiKey: genericKey };
+  return null;
 }
 
 // ---------------------------------------------------------------------
@@ -106,16 +161,133 @@ function saveFarmData(data) {
 
 // Health Check Endpoint
 app.get('/api/health', (req, res) => {
+  const aiCfg = getAiProviderConfig();
   res.json({
     status: 'ok',
     service: 'kisan-voice-api',
     online: true,
+    farmerId: req.farmerId,
     timestamp: new Date().toISOString(),
     version: '1.0.0',
     storageMode: STORAGE_MODE,
     persistent: STORAGE_PERSISTENT,
+    aiProviderConfigured: Boolean(aiCfg),
+    aiProvider: aiCfg?.provider || null,
     externalTtsKeyStatus: process.env.VOICERSS_API_KEY ? 'CONFIGURED' : 'KEY NOT SET'
   });
+});
+
+// Optional AI Provider Status & Proxy Route (Never fabricates AI output when unconfigured)
+app.get('/api/ai/status', (_req, res) => {
+  const aiCfg = getAiProviderConfig();
+  res.json({
+    configured: Boolean(aiCfg),
+    provider: aiCfg?.provider || null,
+    statusLabel: aiCfg ? `${aiCfg.provider.toUpperCase()} AI Connected` : 'KEY NOT SET — Local ICAR Guidance Active'
+  });
+});
+
+app.post('/api/chat', async (req, res) => {
+  const aiCfg = getAiProviderConfig();
+  if (!aiCfg) {
+    return res.status(503).json({
+      available: false,
+      reason: 'KEY_NOT_SET',
+      message: 'External AI provider key is not configured. Using local agricultural conversation engine.'
+    });
+  }
+
+  const message = (req.body?.message || '').toString().trim().slice(0, 1500);
+  const language = (req.body?.language || 'en').toString().trim();
+  const history = Array.isArray(req.body?.history) ? req.body.history.slice(-6) : [];
+  const farmContext = req.body?.farmContext || {};
+
+  if (!message) {
+    return res.status(400).json({ error: 'message is required' });
+  }
+
+  const systemPrompt = `You are Kisan Voice, a helpful, concise, honest voice-first agricultural assistant for Indian farmers.
+Reply in language code "${language}". Keep responses spoken-friendly (2-4 clear sentences).
+Known user farm context: crop=${farmContext.activeCrop || 'unspecified'}, district=${farmContext.district || 'unspecified'}, state=${farmContext.state || 'unspecified'}.
+Safety rules: Never invent live weather, mandi market prices, or scheme payouts. Ask one useful clarifying question if crop symptoms or chemical dosages lack detail, and remind farmers to confirm chemical dosages with local KVK / agricultural officers.`;
+
+  const controller = new AbortController();
+  const tid = setTimeout(() => controller.abort(), 8000);
+
+  try {
+    if (aiCfg.provider === 'gemini') {
+      const model = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(aiCfg.apiKey)}`;
+      const contents = [
+        ...history.map((h) => ({
+          role: h.speaker === 'assistant' ? 'model' : 'user',
+          parts: [{ text: String(h.text || '').slice(0, 600) }]
+        })),
+        { role: 'user', parts: [{ text: message }] }
+      ];
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents,
+          generationConfig: { temperature: 0.4, maxOutputTokens: 280 }
+        }),
+        signal: controller.signal
+      });
+      clearTimeout(tid);
+      if (!resp.ok) {
+        return res.status(502).json({ available: false, reason: 'PROVIDER_ERROR', status: resp.status });
+      }
+      const data = await resp.json();
+      const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (!reply) {
+        return res.status(502).json({ available: false, reason: 'EMPTY_RESPONSE' });
+      }
+      return res.json({ available: true, provider: 'gemini', reply });
+    }
+
+    // OpenAI-compatible chat completions
+    const baseUrl = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+    const resp = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${aiCfg.apiKey}`
+      },
+      body: JSON.stringify({
+        model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+        temperature: 0.4,
+        max_tokens: 280,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          ...history.map((h) => ({
+            role: h.speaker === 'assistant' ? 'assistant' : 'user',
+            content: String(h.text || '').slice(0, 600)
+          })),
+          { role: 'user', content: message }
+        ]
+      }),
+      signal: controller.signal
+    });
+    clearTimeout(tid);
+    if (!resp.ok) {
+      return res.status(502).json({ available: false, reason: 'PROVIDER_ERROR', status: resp.status });
+    }
+    const data = await resp.json();
+    const reply = data?.choices?.[0]?.message?.content?.trim();
+    if (!reply) {
+      return res.status(502).json({ available: false, reason: 'EMPTY_RESPONSE' });
+    }
+    return res.json({ available: true, provider: 'openai', reply });
+  } catch (err) {
+    clearTimeout(tid);
+    return res.status(503).json({
+      available: false,
+      reason: err?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_UNREACHABLE',
+      message: 'External AI provider unreachable. Using local agricultural conversation engine.'
+    });
+  }
 });
 
 // Honest Storage & Optional Integration Status Endpoint
@@ -424,7 +596,7 @@ app.get('/api/advisories', (req, res) => {
 
 // 1. Farms
 app.get('/api/farms', (req, res) => {
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   res.json(data.farms || []);
 });
 
@@ -433,20 +605,20 @@ app.post('/api/farms', (req, res) => {
   if (!farm || !farm.id) {
     return res.status(400).json({ error: 'Invalid farm payload' });
   }
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   const idx = data.farms.findIndex((f) => f.id === farm.id);
   if (idx >= 0) {
     data.farms[idx] = { ...data.farms[idx], ...farm, updatedAt: Date.now() };
   } else {
     data.farms.push({ ...farm, createdAt: farm.createdAt || Date.now(), updatedAt: Date.now() });
   }
-  saveFarmData(data);
+  saveFarmData(data, req.farmerId);
   res.json({ success: true, farm });
 });
 
 // 2. Crop Plans
 app.get('/api/crop-plans', (req, res) => {
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   res.json(data.crop_plans || []);
 });
 
@@ -455,20 +627,20 @@ app.post('/api/crop-plans', (req, res) => {
   if (!plan || !plan.id) {
     return res.status(400).json({ error: 'Invalid crop plan payload' });
   }
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   const idx = data.crop_plans.findIndex((p) => p.id === plan.id);
   if (idx >= 0) {
     data.crop_plans[idx] = plan;
   } else {
     data.crop_plans.push(plan);
   }
-  saveFarmData(data);
+  saveFarmData(data, req.farmerId);
   res.json({ success: true, plan });
 });
 
 // 3. Purchases & Input Transactions
 app.get('/api/purchases', (req, res) => {
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   const crop = req.query.crop;
   let result = data.purchases || [];
   if (crop) {
@@ -482,7 +654,7 @@ app.post('/api/purchases', (req, res) => {
   if (!purchase || !purchase.id) {
     return res.status(400).json({ error: 'Invalid purchase payload' });
   }
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
 
   // Deduplication / Idempotency check
   const isDuplicate = data.purchases.some(
@@ -546,13 +718,13 @@ app.post('/api/purchases', (req, res) => {
     });
   }
 
-  saveFarmData(data);
+  saveFarmData(data, req.farmerId);
   res.json({ success: true, purchase });
 });
 
 // 4. Activities & Usage
 app.get('/api/activities', (req, res) => {
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   const crop = req.query.crop;
   let result = data.activities || [];
   if (crop) {
@@ -566,7 +738,7 @@ app.post('/api/activities', (req, res) => {
   if (!activity || !activity.id) {
     return res.status(400).json({ error: 'Invalid activity payload' });
   }
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
 
   // Idempotency check
   const isDuplicate = data.activities.some(
@@ -620,19 +792,19 @@ app.post('/api/activities', (req, res) => {
     });
   }
 
-  saveFarmData(data);
+  saveFarmData(data, req.farmerId);
   res.json({ success: true, activity });
 });
 
 // 5. Inventory & Ledger
 app.get('/api/inventory', (req, res) => {
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   res.json(data.inventory || []);
 });
 
 // 6. Expenses & Revenue
 app.get('/api/expenses', (req, res) => {
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   const total = (data.expenses || []).reduce((acc, e) => acc + (parseFloat(e.amount) || 0), 0);
   res.json({
     totalExpenses: total,
@@ -642,7 +814,7 @@ app.get('/api/expenses', (req, res) => {
 
 // 7. Harvests
 app.get('/api/harvests', (req, res) => {
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   res.json(data.harvests || []);
 });
 
@@ -651,7 +823,7 @@ app.post('/api/harvests', (req, res) => {
   if (!harvest || !harvest.id) {
     return res.status(400).json({ error: 'Invalid harvest payload' });
   }
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   data.harvests.push(harvest);
 
   // Increase produce inventory
@@ -676,13 +848,13 @@ app.post('/api/harvests', (req, res) => {
     });
   }
 
-  saveFarmData(data);
+  saveFarmData(data, req.farmerId);
   res.json({ success: true, harvest });
 });
 
 // 8. Sales & Revenue
 app.get('/api/sales', (req, res) => {
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   res.json(data.sales || []);
 });
 
@@ -691,7 +863,7 @@ app.post('/api/sales', (req, res) => {
   if (!sale || !sale.id) {
     return res.status(400).json({ error: 'Invalid sale payload' });
   }
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   data.sales.push(sale);
 
   // Deduct from produce inventory
@@ -704,13 +876,13 @@ app.post('/api/sales', (req, res) => {
     existing.recordedStock = Math.max(0, existing.recordedStock - qty);
   }
 
-  saveFarmData(data);
+  saveFarmData(data, req.farmerId);
   res.json({ success: true, sale });
 });
 
 // 9. Farm Diary Queries (e.g. yesterday, this week)
 app.get('/api/diary', (req, res) => {
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   const combined = [
     ...(data.activities || []).map((a) => ({ ...a, entryType: 'activity' })),
     ...(data.purchases || []).map((p) => ({ ...p, entryType: 'purchase' }))
@@ -721,7 +893,7 @@ app.get('/api/diary', (req, res) => {
 
 // 10. Farm Summary & Ledger Overview
 app.get('/api/summary', (req, res) => {
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   const farm = (data.farms || [])[0] || null;
   const activePlan = (data.crop_plans || [])[data.crop_plans.length - 1] || null;
   const totalExpenses = (data.expenses || []).reduce((acc, e) => acc + (parseFloat(e.amount) || 0), 0);
@@ -768,7 +940,7 @@ app.get('/api/weather', async (req, res) => {
 // 12. Queued Sync Operations Processor (UUID Idempotency + Version Conflict Detection)
 app.post('/api/sync/operations', (req, res) => {
   const operations = Array.isArray(req.body?.operations) ? req.body.operations : [];
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
   const results = [];
 
   const collectionMap = {
@@ -956,14 +1128,14 @@ app.post('/api/sync/operations', (req, res) => {
     data.processed_keys = data.processed_keys.slice(-5000);
   }
 
-  saveFarmData(data);
+  saveFarmData(data, req.farmerId);
   res.json({ success: true, results, syncedAt: Date.now() });
 });
 
 // 13. Bidirectional Client-Server Synchronization (Legacy Snapshot Endpoint)
 app.post('/api/sync', (req, res) => {
   const clientPayload = req.body || {};
-  const data = loadFarmData();
+  const data = loadFarmData(req.farmerId);
 
   const mergeById = (targetArr, sourceArr) => {
     if (!Array.isArray(sourceArr)) return;
@@ -997,7 +1169,7 @@ app.post('/api/sync', (req, res) => {
     });
   }
 
-  saveFarmData(data);
+  saveFarmData(data, req.farmerId);
   res.json({
     success: true,
     serverState: data
@@ -1034,21 +1206,16 @@ app.get('*', (req, res) => {
   });
 });
 
-const HOST = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : undefined);
+const HOST = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
 
 if (!IS_VERCEL && process.env.KISAN_SERVER_NO_LISTEN !== '1') {
-  const onListen = (boundHost) => {
-    console.log(`🌾 Kisan Voice Server running at http://${boundHost || 'localhost'}:${PORT}`);
-  };
-
-  // Omitting HOST in dev binds dual-stack so both localhost (::1) and 127.0.0.1 work on Windows/macOS/Linux
-  const server = HOST
-    ? app.listen(PORT, HOST, () => onListen(HOST))
-    : app.listen(PORT, () => onListen('localhost'));
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`🌾 Kisan Voice Server running at http://${HOST}:${PORT}`);
+  });
 
   server.on('error', (err) => {
-    if ((err.code === 'EACCES' || err.code === 'EADDRNOTAVAIL') && HOST !== '127.0.0.1') {
-      console.log(`[Server] ${err.code} on ${HOST || 'default host'}. Falling back to 127.0.0.1:${PORT}...`);
+    if (err.code === 'EACCES' && HOST !== '127.0.0.1') {
+      console.log(`[Server] EACCES on ${HOST}. Falling back to 127.0.0.1:${PORT}...`);
       app.listen(PORT, '127.0.0.1', () => {
         console.log(`🌾 Kisan Voice Server running at http://127.0.0.1:${PORT}`);
       });

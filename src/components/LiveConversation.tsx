@@ -110,7 +110,7 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
       .reduce((sum, i) => sum + i.recordedStock, 0) ?? 0;
 
   return (
-    <div className="fixed inset-0 z-40 bg-[#f7faf5] flex flex-col justify-between overflow-hidden">
+    <div className="fixed inset-0 h-[100dvh] z-40 bg-[#f7faf5] flex flex-col justify-between overflow-hidden">
       {/* Top Session Bar */}
       <div className="bg-white/95 backdrop-blur-md border-b border-emerald-900/10 px-3 sm:px-5 py-2.5 flex items-center justify-between shadow-xs gap-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -221,18 +221,18 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
       )}
 
       {/* Main Responsive Split Workspace: Mobile Single Column, Tablet Hybrid, Desktop Wide Two-Pane */}
-      <div className="flex-1 flex flex-col md:grid md:grid-cols-12 overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col md:grid md:grid-cols-12 overflow-hidden">
         {/* Conversation Transcript + Audio Controls Column */}
-        <div className="flex-1 md:col-span-7 lg:col-span-8 flex flex-col overflow-hidden">
+        <div className="flex-1 min-h-0 md:col-span-7 lg:col-span-8 flex flex-col overflow-hidden">
           {/* Honest Voice Engine Limitation Notice (Never pretends offline ASR works) */}
           {(audioState.sttStatusMessage ||
             (audioState.ttsStatusMessage &&
               (audioState.ttsStatusMessage.includes('unavailable') ||
                 audioState.ttsStatusMessage.includes('failed') ||
                 audioState.ttsStatusMessage.includes('No offline')))) && (
-            <div className="bg-amber-50 border-b border-amber-200 px-3 sm:px-5 py-1.5 text-[11px] text-amber-900 flex items-center gap-2">
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-              <span className="truncate">
+            <div className="bg-amber-50 border-b border-amber-200 px-3 sm:px-5 py-1.5 text-[11px] text-amber-900 flex items-start gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+              <span className="leading-snug">
                 {audioState.sttStatusMessage || audioState.ttsStatusMessage}
               </span>
             </div>
@@ -298,7 +298,7 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
                           type="text"
                           value={editedTurnText}
                           onChange={(e) => setEditedTurnText(e.target.value)}
-                          className="px-2.5 py-1.5 rounded-lg bg-white text-emerald-950 text-xs font-medium outline-none"
+                          className="px-2.5 py-1.5 rounded-lg bg-white text-emerald-950 text-base sm:text-xs font-medium outline-none"
                           autoFocus
                         />
                         <div className="flex items-center justify-end gap-1.5">
@@ -430,21 +430,22 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
           )}
 
           {/* Bottom Voice Controls + Text Fallback */}
-          <div className="bg-white/95 backdrop-blur-md border-t border-emerald-900/10 p-3 sm:p-4 shadow-lg">
-            <div className="max-w-xl mx-auto flex flex-col items-center gap-2.5">
+          <div className="bg-white/95 backdrop-blur-md border-t border-emerald-900/10 p-2.5 sm:p-4 pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-lg shrink-0">
+            <div className="max-w-xl mx-auto flex flex-col items-center gap-1.5 sm:gap-2.5">
               <LiveVisualizer
                 audioLevel={audioState.audioLevel}
                 isListening={audioState.isListening}
                 isSpeaking={audioState.isSpeaking}
                 speechDetected={audioState.speechDetected}
                 isMuted={audioState.isMuted}
+                voiceInputAvailable={audioState.voiceInputAvailable}
               />
 
               {/* Voice Controls */}
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2 sm:gap-3">
                 <button
                   onClick={onToggleMute}
-                  className={`p-3 rounded-full transition shadow-xs border ${
+                  className={`p-2.5 sm:p-3 rounded-full transition shadow-xs border ${
                     audioState.isMuted
                       ? 'bg-amber-100 text-amber-900 border-amber-300'
                       : 'bg-stone-100 hover:bg-stone-200 text-stone-700 border-stone-200'
@@ -458,7 +459,7 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
                   <button
                     onClick={onTogglePauseSpeaking}
                     disabled={!audioState.isSpeaking}
-                    className={`p-3 rounded-full transition shadow-xs border ${
+                    className={`p-2.5 sm:p-3 rounded-full transition shadow-xs border ${
                       audioState.isSpeaking
                         ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border-emerald-300'
                         : 'bg-stone-100 text-stone-400 border-stone-200 cursor-not-allowed'
@@ -472,7 +473,7 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
                 <button
                   onClick={onStopSpeaking}
                   disabled={!audioState.isSpeaking}
-                  className={`px-4 py-2.5 rounded-full font-bold text-xs transition flex items-center gap-1.5 shadow-xs border ${
+                  className={`px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-full font-bold text-xs transition flex items-center gap-1.5 shadow-xs border ${
                     audioState.isSpeaking
                       ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600 animate-pulse'
                       : 'bg-stone-100 text-stone-400 border-stone-200 cursor-not-allowed'
@@ -485,7 +486,7 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
                 <button
                   onClick={onReplayLastResponse}
                   disabled={turns.length === 0}
-                  className="p-3 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-700 border border-stone-200 transition shadow-xs disabled:opacity-40"
+                  className="p-2.5 sm:p-3 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-700 border border-stone-200 transition shadow-xs disabled:opacity-40"
                   title="Replay last spoken response"
                 >
                   <RotateCcw className="w-5 h-5" />
@@ -505,11 +506,11 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
                       ? 'यहाँ लिखकर भी पूछ सकते हैं (ऑफलाइन भी काम करता है)...'
                       : 'Type a farm command or message (works offline too)...'
                   }
-                  className="flex-1 px-3.5 py-2.5 rounded-xl bg-stone-50 border border-stone-300 focus:border-emerald-600 focus:outline-none text-xs sm:text-sm text-emerald-950"
+                  className="flex-1 min-w-0 px-3.5 py-2 sm:py-2.5 rounded-xl bg-stone-50 border border-stone-300 focus:border-emerald-600 focus:outline-none text-base sm:text-sm text-emerald-950"
                 />
                 <button
                   type="submit"
-                  className="px-4 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs shrink-0"
+                  className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs shrink-0"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Send</span>
@@ -522,7 +523,7 @@ export const LiveConversation: React.FC<LiveConversationProps> = ({
         {/* Tablet Hybrid & Desktop Live Farm Intelligence Side Panel */}
         <aside
           className={`${
-            showMobileFarmPanel ? 'fixed inset-x-0 bottom-0 top-14 z-50 bg-white flex' : 'hidden'
+            showMobileFarmPanel ? 'fixed inset-0 z-50 bg-white flex' : 'hidden'
           } md:flex md:col-span-5 lg:col-span-4 border-l border-emerald-900/10 bg-white/95 flex-col overflow-y-auto p-4 space-y-4`}
         >
           <div className="flex items-center justify-between border-b border-stone-200 pb-2.5">

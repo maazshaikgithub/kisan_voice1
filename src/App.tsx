@@ -184,7 +184,7 @@ export const App: React.FC = () => {
       unsubConn();
       unsubSync();
       unsubDb();
-      voiceManagerRef.current?.endSession();
+      voiceManagerRef.current?.destroy();
     };
   }, []);
 
@@ -210,8 +210,10 @@ export const App: React.FC = () => {
     const vm = voiceManagerRef.current;
     if (!vm) return;
 
-    await vm.startSession(currentLanguage);
+    // Unlock audio synchronously within the user tap before async mic permission prompts
+    void vm.speechSynthesis.unlockAudio();
     setActiveScreen('conversation');
+    await vm.startSession(currentLanguage);
 
     if (conversationEngineRef.current.getHistory().length === 0) {
       let greeting = '';
@@ -401,7 +403,7 @@ export const App: React.FC = () => {
                   onClick={async () => {
                     await handleStartConversation();
                     setTimeout(() => {
-                      voiceManagerRef.current?.handleFarmerInput(q.text);
+                      voiceManagerRef.current?.handleFarmerInput(q.text, true);
                     }, 450);
                   }}
                   className="p-3.5 rounded-2xl bg-white hover:bg-emerald-50/80 border border-stone-200/80 text-left transition shadow-xs flex flex-col justify-between group"
@@ -470,16 +472,20 @@ export const App: React.FC = () => {
           onStopSpeaking={() => voiceManagerRef.current?.stopSpeaking()}
           onRetryMicrophone={() => voiceManagerRef.current?.recoverFromError()}
           onReplayLastResponse={async () => {
+            void voiceManagerRef.current?.speechSynthesis.unlockAudio();
             const last = [...turns].reverse().find((t) => t.speaker === 'assistant');
             if (last) voiceManagerRef.current?.speakResponse(last.text, 'LISTENING');
           }}
-          onReplaySpecificTurn={(text) => voiceManagerRef.current?.speakResponse(text, 'LISTENING')}
+          onReplaySpecificTurn={(text) => {
+            void voiceManagerRef.current?.speechSynthesis.unlockAudio();
+            voiceManagerRef.current?.speakResponse(text, 'LISTENING');
+          }}
           onClearChat={handleClearChat}
           onEndConversation={handleEndConversation}
           onViewEvidence={(record) => setEvidenceRecord(record)}
           onDirectAnswer={(text) => {
-            voiceManagerRef.current?.speechSynthesis.unlockAudio();
-            voiceManagerRef.current?.handleFarmerInput(text);
+            void voiceManagerRef.current?.speechSynthesis.unlockAudio();
+            voiceManagerRef.current?.handleFarmerInput(text, true);
           }}
           onChangeLanguage={() => setIsLanguageModalOpen(true)}
           onTriggerSync={() => syncManager.syncNow(true)}
@@ -517,6 +523,9 @@ export const App: React.FC = () => {
       {isSettingsModalOpen && (
         <SettingsModal
           language={currentLanguage}
+          connectivity={connectivity}
+          syncState={syncState}
+          audioState={audioState}
           onTestSpeakers={() => voiceManagerRef.current?.speechSynthesis.testSpeakers()}
           onClose={() => setIsSettingsModalOpen(false)}
         />
@@ -537,7 +546,7 @@ export const App: React.FC = () => {
             setIsFarmDashboardOpen(false);
             await handleStartConversation();
             setTimeout(() => {
-              voiceManagerRef.current?.handleFarmerInput(text);
+              voiceManagerRef.current?.handleFarmerInput(text, true);
             }, 400);
           }}
           onClose={() => setIsFarmDashboardOpen(false)}

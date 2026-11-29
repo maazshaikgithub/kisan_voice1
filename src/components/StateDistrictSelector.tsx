@@ -94,7 +94,7 @@ export const StateDistrictSelector: React.FC<StateDistrictSelectorProps> = ({
               placeholder="Search district..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-4 py-2 text-xs rounded-xl bg-stone-100 border border-transparent focus:bg-white focus:border-emerald-600 outline-none transition"
+              className="w-full pl-9 pr-4 py-2 text-base sm:text-xs rounded-xl bg-stone-100 border border-transparent focus:bg-white focus:border-emerald-600 outline-none transition"
             />
           </div>
         </div>

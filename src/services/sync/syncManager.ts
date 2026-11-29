@@ -2,6 +2,7 @@ import { ConnectivityState, GlobalSyncStatus, PendingSyncOperation, SyncStateSum
 import { offlineDatabase } from '../storage/offlineDatabase';
 import { indexedDbService } from '../storage/indexedDbService';
 import { connectivityService } from '../connectivity/connectivityService';
+import { farmerSessionService } from '../session/farmerSessionService';
 
 /**
  * Robust Synchronization Engine:
@@ -157,7 +158,10 @@ export class SyncManager {
     try {
       const response = await fetch('/api/sync/operations', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...farmerSessionService.getHeaders()
+        },
         body: JSON.stringify({ operations: eligibleOps })
       });
 

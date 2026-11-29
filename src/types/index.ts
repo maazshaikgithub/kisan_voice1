@@ -163,6 +163,7 @@ export interface AudioState {
   sttStatusMessage?: string | null;
   ttsStatusMessage?: string | null;
   ttsStatus?: string | null;
+  micLockConflict?: boolean;
 }
 
 export type SyncRecordStatus = 'local_only' | 'pending' | 'syncing' | 'synced' | 'failed' | 'conflict';
@@ -299,6 +300,7 @@ export type ConversationIntent =
   | 'gratitude'
   | 'agricultural'
   | 'general_advice'
+  | 'general'
   | 'clarification'
   | 'farm_registration'
   | 'field_registration'
